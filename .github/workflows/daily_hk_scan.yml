@@ -57,14 +57,19 @@ jobs:
             git push origin main
           fi
 
-      - name: 6. 設定 GitHub Pages
+      - name: 6. 整理乾淨網頁資料夾
+        run: |
+          mkdir -p _site
+          cp index.html hk_ggt_universe.csv hk_market_breadth_history.csv hk_all_scores.csv hk_breakout_watchlist.csv tv_hk_watchlist.txt _site/
+
+      - name: 7. 設定 GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: 7. 上傳網頁檔案
+      - name: 8. 上傳網頁檔案
         uses: actions/upload-pages-artifact@v3
         with:
-          path: '.'
+          path: '_site'
 
-      - name: 8. 直接部署至 GitHub Pages
+      - name: 9. 直接部署至 GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
