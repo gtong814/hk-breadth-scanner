@@ -21,9 +21,20 @@ WATCHLIST_CSV_FILE = "hk_breakout_watchlist.csv"
 TV_EXPORT_FILE = "tv_hk_watchlist.txt"
 HTML_OUTPUT_FILE = "index.html"
 
+# 保底核心港股通名單（僅當所有線上接口失敗且無本地快取時啟用）
+FALLBACK_SEED_STOCKS = [
+    ("0700.HK", "騰訊控股"), ("9988.HK", "阿里巴巴-W"), ("1810.HK", "小米集團-W"),
+    ("3690.HK", "美團-W"), ("0941.HK", "中國移動"), ("0883.HK", "中國海洋石油"),
+    ("0939.HK", "建設銀行"), ("1398.HK", "工商銀行"), ("3988.HK", "中國銀行"),
+    ("2318.HK", "中國平安"), ("1299.HK", "友邦保險"), ("0388.HK", "香港交易所"),
+    ("1211.HK", "比亞迪股份"), ("9660.HK", "地平線機器人-W"), ("9880.HK", "優必選"),
+    ("0981.HK", "中芯國際"), ("1177.HK", "中國生物製藥"), ("2899.HK", "紫金礦業"),
+    ("6693.HK", "赤峰黃金"), ("0020.HK", "商湯-W")
+]
+
 
 # ==========================================
-# 1. 自動抓取最新完整港股通成分股名單（含自動翻頁）
+# 1. 自動抓取最新完整港股通成分股名單
 # ==========================================
 def format_yf_hk_ticker(raw_code) -> str:
     digits = re.sub(r"\D", "", str(raw_code))
@@ -35,7 +46,45 @@ def format_yf_hk_ticker(raw_code) -> str:
     return f"{str(num).zfill(4)}.HK"
 
 
+def _fetch_via_sina_api() -> pd.DataFrame:
+    """方案 A（主力）：透過新浪財經公開接口抓取滬港通與深港通全部成分股"""
+    url = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHKStockData"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Referer": "https://vip.stock.finance.sina.com.cn/"
+    }
+    all_rows = []
+    for node in ["sh_hk_ggt", "sz_hk_ggt"]:
+        for page in range(1, 15):
+            params = {
+                "page": page,
+                "num": 100,
+                "sort": "symbol",
+                "asc": 1,
+                "node": node,
+                "_s_r_a": "page"
+            }
+            resp = requests.get(url, params=params, headers=headers, timeout=15)
+            resp.raise_for_status()
+            data = resp.json()
+            if not data or not isinstance(data, list):
+                break
+            for item in data:
+                sym = str(item.get("symbol", "")).strip()
+                name = str(item.get("name", "")).strip()
+                if sym:
+                    all_rows.append({"raw_code": sym, "name": name})
+            if len(data) < 100:
+                break
+            time.sleep(0.25)
+
+    if not all_rows:
+        raise ValueError("新浪財經接口回傳空清單")
+    return pd.DataFrame(all_rows).drop_duplicates(subset=["raw_code"])
+
+
 def _fetch_via_akshare() -> pd.DataFrame:
+    """方案 B（備用）：透過 akshare 抓取港股通成分股"""
     import akshare as ak
     df = ak.stock_hk_ggt_components_em()
     code_col = next((c for c in df.columns if "代码" in str(c) or "代碼" in str(c)), None)
@@ -49,14 +98,11 @@ def _fetch_via_akshare() -> pd.DataFrame:
 
 
 def _fetch_via_eastmoney_api() -> pd.DataFrame:
-    """自動分頁抓取滬港通 (MK0144) 與深港通 (MK0146) 全部成分股"""
+    """方案 C（備用）：東方財富自動翻頁接口"""
     url = "https://push2.eastmoney.com/api/qt/clist/get"
     headers = {"User-Agent": "Mozilla/5.0"}
     all_rows = []
-    page = 1
-    max_pages = 20
-
-    while page <= max_pages:
+    for page in range(1, 15):
         params = {
             "pn": page, "pz": 100, "po": 1, "np": 1,
             "fltt": 2, "invt": 2, "fid": "f12",
@@ -68,20 +114,17 @@ def _fetch_via_eastmoney_api() -> pd.DataFrame:
         items = resp.json().get("data", {}).get("diff", [])
         if not items:
             break
-
         for item in items:
             all_rows.append({
                 "raw_code": str(item.get("f12", "")),
                 "name": str(item.get("f14", ""))
             })
-
         if len(items) < 100:
             break
-        page += 1
-        time.sleep(0.25)
+        time.sleep(0.3)
 
     if not all_rows:
-        raise ValueError("公開接口回傳空清單")
+        raise ValueError("東方財富接口回傳空清單")
     return pd.DataFrame(all_rows).drop_duplicates(subset=["raw_code"])
 
 
@@ -103,6 +146,7 @@ def load_custom_tickers(filepath=CUSTOM_TICKERS_FILE) -> list:
 def get_hk_ggt_universe(cache_file=UNIVERSE_CACHE_FILE, exclude_rmb_counter=True):
     raw_df = None
     for fetcher_name, fetcher in [
+        ("sina_api", _fetch_via_sina_api),
         ("akshare", _fetch_via_akshare),
         ("eastmoney_api", _fetch_via_eastmoney_api),
     ]:
@@ -118,8 +162,12 @@ def get_hk_ggt_universe(cache_file=UNIVERSE_CACHE_FILE, exclude_rmb_counter=True
     name_lookup = {}
 
     if os.path.exists(cache_file):
-        cached = pd.read_csv(cache_file, dtype=str)
-        name_lookup = dict(zip(cached["Ticker"], cached["Name"].fillna("")))
+        try:
+            cached = pd.read_csv(cache_file, dtype=str)
+            if "Ticker" in cached.columns:
+                name_lookup = dict(zip(cached["Ticker"], cached.get("Name", "").fillna("")))
+        except Exception:
+            pass
 
     if raw_df is not None and not raw_df.empty:
         for _, row in raw_df.iterrows():
@@ -135,21 +183,25 @@ def get_hk_ggt_universe(cache_file=UNIVERSE_CACHE_FILE, exclude_rmb_counter=True
                 name_val = str(row.get("name", "")).strip() or name_lookup.get(yf_ticker, "")
                 records.append({"Ticker": yf_ticker, "Name": name_val})
 
-    # 若線上抓取因網絡波動導致數量異常偏少，且本地已有完整快取，則併入舊快取保底
-    if len(records) < 300 and len(name_lookup) >= 300:
-        print("ℹ️ 線上回傳數量偏少，合併本地完整快取名單保底")
+    # 若線上抓取失敗或數量偏少，自動讀取本地快取保底
+    if len(records) < 300 and name_lookup:
+        print(f"ℹ️ 合併本地快取名單保底（快取共 {len(name_lookup)} 隻）")
         for ticker, name in name_lookup.items():
             if ticker not in seen:
                 seen.add(ticker)
                 records.append({"Ticker": ticker, "Name": name})
 
+    # 合併 custom_tickers.txt 中的手動追加股票
     for ticker in load_custom_tickers():
         if ticker not in seen:
             seen.add(ticker)
             records.append({"Ticker": ticker, "Name": name_lookup.get(ticker, "自選追加")})
 
+    # 最終防線：若線上全斷且無任何快取，啟用內建核心名單避免報錯
     if not records:
-        raise RuntimeError("無法取得任何港股通名單，且本地無可用快取檔案")
+        print("⚠️ 啟用內建核心港股通保底名單")
+        for ticker, name in FALLBACK_SEED_STOCKS:
+            records.append({"Ticker": ticker, "Name": name})
 
     clean_df = pd.DataFrame(records).sort_values("Ticker").reset_index(drop=True)
     clean_df.to_csv(cache_file, index=False, encoding="utf-8-sig")
