@@ -12,8 +12,10 @@ import numpy as np
 # 全域參數設定
 # ==========================================
 MIN_AVG_TURNOVER = 20_000_000  # 20日平均成交額下限：2,000萬港元
+CUSTOM_TICKERS_FILE = "custom_tickers.txt"
 UNIVERSE_CACHE_FILE = "hk_ggt_universe.csv"
 BREADTH_LOG_FILE = "hk_market_breadth_history.csv"
+ALL_SCORES_CSV_FILE = "hk_all_scores.csv"
 WATCHLIST_CSV_FILE = "hk_breakout_watchlist.csv"
 TV_EXPORT_FILE = "tv_hk_watchlist.txt"
 HTML_OUTPUT_FILE = "index.html"
@@ -64,6 +66,21 @@ def _fetch_via_eastmoney_api() -> pd.DataFrame:
     ])
 
 
+def load_custom_tickers(filepath=CUSTOM_TICKERS_FILE) -> list:
+    if not os.path.exists(filepath):
+        return []
+    custom_list = []
+    with open(filepath, "r", encoding="utf-8") as f:
+        for line in f:
+            clean_line = line.split("#")[0].strip()
+            if not clean_line:
+                continue
+            yf_code = format_yf_hk_ticker(clean_line)
+            if yf_code:
+                custom_list.append(yf_code)
+    return custom_list
+
+
 def get_hk_ggt_universe(cache_file=UNIVERSE_CACHE_FILE, exclude_rmb_counter=True):
     raw_df = None
     for fetcher_name, fetcher in [
@@ -78,27 +95,39 @@ def get_hk_ggt_universe(cache_file=UNIVERSE_CACHE_FILE, exclude_rmb_counter=True
         except Exception as e:
             print(f"⚠️ {fetcher_name} 抓取失敗：{e}")
 
-    if raw_df is None or raw_df.empty:
-        if os.path.exists(cache_file):
-            print(f"ℹ️ 改用本地快取檔案：{cache_file}")
-            cached = pd.read_csv(cache_file, dtype=str)
-            tickers = cached["Ticker"].dropna().tolist()
-            name_map = dict(zip(cached["Ticker"], cached["Name"].fillna("")))
-            return tickers, name_map
-        raise RuntimeError("無法取得港股通名單，且本地無可用快取檔案")
-
     records, seen = [], set()
-    for _, row in raw_df.iterrows():
-        digits = re.sub(r"\D", "", str(row["raw_code"]))
-        if not digits:
-            continue
-        num = int(digits)
-        if exclude_rmb_counter and num >= 80000:
-            continue
-        yf_ticker = format_yf_hk_ticker(num)
-        if yf_ticker and yf_ticker not in seen:
-            seen.add(yf_ticker)
-            records.append({"Ticker": yf_ticker, "Name": str(row.get("name", "")).strip()})
+    name_lookup = {}
+
+    if os.path.exists(cache_file):
+        cached = pd.read_csv(cache_file, dtype=str)
+        name_lookup = dict(zip(cached["Ticker"], cached["Name"].fillna("")))
+
+    if raw_df is not None and not raw_df.empty:
+        for _, row in raw_df.iterrows():
+            digits = re.sub(r"\D", "", str(row["raw_code"]))
+            if not digits:
+                continue
+            num = int(digits)
+            if exclude_rmb_counter and num >= 80000:
+                continue
+            yf_ticker = format_yf_hk_ticker(num)
+            if yf_ticker and yf_ticker not in seen:
+                seen.add(yf_ticker)
+                name_val = str(row.get("name", "")).strip() or name_lookup.get(yf_ticker, "")
+                records.append({"Ticker": yf_ticker, "Name": name_val})
+    elif os.path.exists(cache_file):
+        for ticker, name in name_lookup.items():
+            if ticker not in seen:
+                seen.add(ticker)
+                records.append({"Ticker": ticker, "Name": name})
+
+    for ticker in load_custom_tickers():
+        if ticker not in seen:
+            seen.add(ticker)
+            records.append({"Ticker": ticker, "Name": name_lookup.get(ticker, "自選追加")})
+
+    if not records:
+        raise RuntimeError("無法取得任何港股通名單，且本地無可用快取檔案")
 
     clean_df = pd.DataFrame(records).sort_values("Ticker").reset_index(drop=True)
     clean_df.to_csv(cache_file, index=False, encoding="utf-8-sig")
@@ -364,7 +393,8 @@ def build_table_rows(df, show_status=False):
     for _, row in df.iterrows():
         tv_sym = convert_to_tv_ticker(row["Ticker"])
         tv_url = f"https://www.tradingview.com/chart/?symbol={tv_sym}"
-        name_html = f"<span class='stock-name'>{html.escape(str(row['Name']))}</span>" if row.get("Name") else ""
+        raw_name = str(row["Name"]) if "Name" in df.columns and pd.notna(row["Name"]) else ""
+        name_html = f"<span class='stock-name'>{html.escape(raw_name)}</span>" if raw_name else ""
         status_td = ""
         if show_status:
             badge = "<span class='tag-ready'>蓄勢收窄</span>" if row["Tight_Setup"] else "<span class='tag-wait'>觀察中</span>"
@@ -491,7 +521,7 @@ def generate_html_dashboard(
   }
   .btn-copy {
     background: var(--accent); color: #0f172a; border: none; border-radius: 6px;
-    padding: 8px 14px; font-weight: 600; cursor: pointer; font-size: 0.88rem;
+    padding: 8px 14px; font-weight: 600; cursor: pointer; font-size: 0.88rem; text-decoration: none;
   }
   .btn-copy:hover { opacity: 0.9; }
   .table-wrap {
@@ -599,6 +629,7 @@ def generate_html_dashboard(
 
   <div class="section-bar">
     <h2>🏆 港股通綜合動能評分 Top 15 強勢股</h2>
+    <a href="hk_all_scores.csv" download class="btn-copy">📥 下載完整港股通評分總表 (CSV)</a>
   </div>
 
   <div class="table-wrap">
@@ -764,20 +795,35 @@ if __name__ == "__main__":
     breadth, df_all = run_daily_scan(tickers, name_map)
     log_breadth_history(breadth)
 
+    all_score_cols = [
+        "Rank", "Ticker", "Name", "Close",
+        "Composite_Score", "Trend_Score", "RS_Score", "Vol_High_Score",
+        "Tight_Setup", "Dist_52W_High_%", "Range_10D_%", "Vol_DryUp_Ratio",
+        "Pivot_Price", "Max_Buy_5%", "Stop_Loss_8%"
+    ]
+
+    export_cols = [
+        "Ticker", "Name", "Close", "Composite_Score", "Dist_52W_High_%",
+        "Range_10D_%", "Vol_DryUp_Ratio", "Pivot_Price", "Max_Buy_5%", "Stop_Loss_8%"
+    ]
+
     if not df_all.empty:
+        df_ranked = df_all.copy()
+        df_ranked.insert(0, "Rank", range(1, len(df_ranked) + 1))
+        df_ranked[all_score_cols].to_csv(ALL_SCORES_CSV_FILE, index=False, encoding="utf-8-sig")
+        print(f"✅ 已匯出完整港股通評分總表：{ALL_SCORES_CSV_FILE}（共 {len(df_ranked)} 隻）")
+
         score_threshold = 85 if "紅燈" in breadth["Traffic_Light"] else 70
         watchlist = df_all[
             (df_all["Composite_Score"] >= score_threshold) &
             (df_all["Tight_Setup"] == True)
         ].copy()
-        top_15 = df_all.head(15).copy()
-
-        export_cols = [
-            "Ticker", "Name", "Close", "Composite_Score", "Dist_52W_High_%",
-            "Range_10D_%", "Vol_DryUp_Ratio", "Pivot_Price", "Max_Buy_5%", "Stop_Loss_8%"
-        ]
         watchlist[export_cols].to_csv(WATCHLIST_CSV_FILE, index=False, encoding="utf-8-sig")
+
+        top_15 = df_all.head(15).copy()
     else:
+        pd.DataFrame(columns=all_score_cols).to_csv(ALL_SCORES_CSV_FILE, index=False, encoding="utf-8-sig")
+        pd.DataFrame(columns=export_cols).to_csv(WATCHLIST_CSV_FILE, index=False, encoding="utf-8-sig")
         watchlist = pd.DataFrame()
         top_15 = pd.DataFrame()
 
