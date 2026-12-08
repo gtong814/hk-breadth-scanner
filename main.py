@@ -49,21 +49,34 @@ def _fetch_via_akshare() -> pd.DataFrame:
 
 def _fetch_via_eastmoney_api() -> pd.DataFrame:
     url = "https://push2.eastmoney.com/api/qt/clist/get"
-    params = {
-        "pn": 1, "pz": 2000, "po": 1, "np": 1,
-        "fltt": 2, "invt": 2, "fid": "f12",
-        "fs": "b:MK0144+f:!50,b:MK0146+f:!50",
-        "fields": "f12,f14"
-    }
-    resp = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-    resp.raise_for_status()
-    items = resp.json().get("data", {}).get("diff", [])
-    if not items:
+    headers = {"User-Agent": "Mozilla/5.0"}
+    all_rows = []
+    page = 1
+
+    while True:
+        params = {
+            "pn": page, "pz": 100, "po": 1, "np": 1,
+            "fltt": 2, "invt": 2, "fid": "f12",
+            "fs": "b:MK0144+f:!50,b:MK0146+f:!50",
+            "fields": "f12,f14"
+        }
+        resp = requests.get(url, params=params, headers=headers, timeout=15)
+        resp.raise_for_status()
+        items = resp.json().get("data", {}).get("diff", [])
+        if not items:
+            break
+        for item in items:
+            all_rows.append({
+                "raw_code": str(item.get("f12", "")),
+                "name": str(item.get("f14", ""))
+            })
+        if len(items) < 100:
+            break
+        page += 1
+
+    if not all_rows:
         raise ValueError("公開接口回傳空清單")
-    return pd.DataFrame([
-        {"raw_code": str(item.get("f12", "")), "name": str(item.get("f14", ""))}
-        for item in items
-    ])
+    return pd.DataFrame(all_rows).drop_duplicates(subset=["raw_code"])
 
 
 def load_custom_tickers(filepath=CUSTOM_TICKERS_FILE) -> list:
