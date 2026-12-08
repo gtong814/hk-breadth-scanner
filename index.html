@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>港股通盤後市寬與突破觀察儀表板</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --border: #334155;
+    --text: #f8fafc; --muted: #94a3b8;
+    --up: #4ade80; --down: #f87171; --accent: #38bdf8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+    background: var(--bg); color: var(--text); padding: 24px; line-height: 1.5;
+  }
+  .container { max-width: 1160px; margin: 0 auto; }
+  .header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 16px; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--border);
+  }
+  .header h1 { font-size: 1.5rem; font-weight: 700; }
+  .date-tag { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
+  .traffic-badge {
+    padding: 10px 20px; border-radius: 999px; font-weight: 700; font-size: 1.05rem;
+    background: rgba(239,68,68,0.15); border: 1px solid #ef4444; color: #f87171;
+  }
+  .action-box {
+    background: var(--card); border-left: 4px solid #ef4444;
+    padding: 14px 18px; border-radius: 8px; margin-bottom: 24px; font-size: 0.95rem;
+  }
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px; margin-bottom: 24px;
+  }
+  .kpi-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px;
+  }
+  .kpi-label { color: var(--muted); font-size: 0.85rem; margin-bottom: 6px; }
+  .kpi-value { font-size: 1.6rem; font-weight: 700; }
+  .kpi-sub { font-size: 0.85rem; margin-top: 6px; color: var(--muted); }
+  .chart-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 20px; margin-bottom: 28px;
+  }
+  .chart-header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 8px; margin-bottom: 14px;
+  }
+  .chart-header h2 { font-size: 1.1rem; font-weight: 700; }
+  .chart-legend-note { font-size: 0.82rem; color: var(--muted); }
+  .chart-box { position: relative; height: 290px; width: 100%; }
+  .up-text { color: var(--up); font-weight: 600; }
+  .down-text { color: var(--down); font-weight: 600; }
+  .section-bar {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 12px; margin: 26px 0 14px;
+  }
+  .btn-copy {
+    background: var(--accent); color: #0f172a; border: none; border-radius: 6px;
+    padding: 8px 14px; font-weight: 600; cursor: pointer; font-size: 0.88rem;
+  }
+  .btn-copy:hover { opacity: 0.9; }
+  .table-wrap {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+  th, td { padding: 12px 14px; text-align: right; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 600; background: rgba(15,23,42,0.5); white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  tr:hover { background: rgba(255,255,255,0.03); }
+  .ticker-link { color: var(--accent); text-decoration: none; font-weight: 700; }
+  .ticker-link:hover { text-decoration: underline; }
+  .stock-name { color: var(--muted); font-size: 0.82rem; margin-left: 6px; }
+  .score-pill {
+    background: rgba(56,189,248,0.15); color: var(--accent);
+    padding: 3px 10px; border-radius: 999px; font-weight: 700;
+  }
+  .tag-ready {
+    background: rgba(74,222,128,0.15); color: var(--up);
+    padding: 2px 8px; border-radius: 6px; font-size: 0.8rem; font-weight: 600;
+  }
+  .tag-wait {
+    background: rgba(148,163,184,0.15); color: var(--muted);
+    padding: 2px 8px; border-radius: 6px; font-size: 0.8rem;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div>
+      <h1>📊 港股通盤後市場寬度與突破觀察儀表板</h1>
+      <div class="date-tag">數據日期：2026-12-08 ｜ 有效樣本：80 隻</div>
+    </div>
+    <div class="traffic-badge">🔴 紅燈 (觀望)</div>
+  </div>
+
+  <div class="action-box">
+    <strong>操作指引：</strong>市寬薄弱，暫停開立新突破倉位，保留現金（建議倉位 0%-20%）
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <div class="kpi-label">站上 50MA 比例</div>
+      <div class="kpi-value">27.5%</div>
+      <div class="kpi-sub" style="color:#4ade80;">較 5 日前 +6.3% (擴張中 (↗))</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">站上 200MA 比例</div>
+      <div class="kpi-value">12.5%</div>
+      <div class="kpi-sub">中長線市場健康度</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">單日升跌家數</div>
+      <div class="kpi-value">
+        <span class="up-text">61</span> / <span class="down-text">18</span>
+      </div>
+      <div class="kpi-sub">升家數 / 跌家數</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">52 週新高 / 新低</div>
+      <div class="kpi-value">
+        <span class="up-text">0</span> / <span class="down-text">2</span>
+      </div>
+      <div class="kpi-sub">創年內新高 / 新低家數</div>
+    </div>
+  </div>
+
+  <div class="chart-card">
+    <div class="chart-header">
+      <h2>📈 市場寬度歷史走勢（近 1 個交易日）</h2>
+      <div class="chart-legend-note">虛線參考：50% 綠燈門檻 ｜ 30% 紅燈警戒線</div>
+    </div>
+    <div class="chart-box">
+      <canvas id="breadthChart"></canvas>
+    </div>
+  </div>
+
+  <div class="section-bar">
+    <h2>🔥 波幅收窄突破觀察清單（共 0 隻）</h2>
+    <button class="btn-copy" onclick="copyTV()">📋 一鍵複製 TradingView 代號</button>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>代號 (點擊看圖)</th>
+          <th>收市價</th>
+          <th>綜合評分</th>
+          <th>距 52W 高</th>
+          <th>10 日波幅</th>
+          <th>縮量比</th>
+          <th>Pivot 突破價</th>
+          <th>5% 追高上限</th>
+          <th>8% 止損價</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td colspan="9" style="text-align:center; padding:24px; color:#94a3b8;">今日暫無符合條件的標的</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section-bar">
+    <h2>🏆 港股通綜合動能評分 Top 15 強勢股</h2>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>代號 (點擊看圖)</th>
+          <th>形態狀態</th>
+          <th>收市價</th>
+          <th>綜合評分</th>
+          <th>距 52W 高</th>
+          <th>10 日波幅</th>
+          <th>縮量比</th>
+          <th>Pivot 突破價</th>
+          <th>5% 追高上限</th>
+          <th>8% 止損價</th>
+        </tr>
+      </thead>
+      <tbody>
+        
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:6160" target="_blank" class="ticker-link">6160.HK</a><span class='stock-name'>百济神州</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>270.2</td>
+            <td><span class="score-pill">98.9</span></td>
+            <td>1.9%</td>
+            <td>11.3%</td>
+            <td>0.92x</td>
+            <td class="up-text">275.4</td>
+            <td>289.17</td>
+            <td class="down-text">253.37</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:6198" target="_blank" class="ticker-link">6198.HK</a><span class='stock-name'>青岛港</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>8.03</td>
+            <td><span class="score-pill">93.8</span></td>
+            <td>2.8%</td>
+            <td>9.4%</td>
+            <td>1.12x</td>
+            <td class="up-text">8.19</td>
+            <td>8.6</td>
+            <td class="down-text">7.53</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:9688" target="_blank" class="ticker-link">9688.HK</a><span class='stock-name'>再鼎医药</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>19.63</td>
+            <td><span class="score-pill">86.3</span></td>
+            <td>8.7%</td>
+            <td>14.2%</td>
+            <td>0.69x</td>
+            <td class="up-text">21.24</td>
+            <td>22.3</td>
+            <td class="down-text">19.54</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:6655" target="_blank" class="ticker-link">6655.HK</a><span class='stock-name'>华新建材</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>18.05</td>
+            <td><span class="score-pill">77.8</span></td>
+            <td>6.0%</td>
+            <td>11.4%</td>
+            <td>1.03x</td>
+            <td class="up-text">18.28</td>
+            <td>19.19</td>
+            <td class="down-text">16.82</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:9633" target="_blank" class="ticker-link">9633.HK</a><span class='stock-name'>农夫山泉</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>47.06</td>
+            <td><span class="score-pill">74.8</span></td>
+            <td>6.8%</td>
+            <td>6.5%</td>
+            <td>1.17x</td>
+            <td class="up-text">48.54</td>
+            <td>50.97</td>
+            <td class="down-text">44.66</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:9987" target="_blank" class="ticker-link">9987.HK</a><span class='stock-name'>百胜中国</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>410.0</td>
+            <td><span class="score-pill">72.4</span></td>
+            <td>8.9%</td>
+            <td>6.8%</td>
+            <td>0.94x</td>
+            <td class="up-text">420.4</td>
+            <td>441.42</td>
+            <td class="down-text">386.77</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:6821" target="_blank" class="ticker-link">6821.HK</a><span class='stock-name'>凯莱英</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>119.0</td>
+            <td><span class="score-pill">71.9</span></td>
+            <td>33.1%</td>
+            <td>17.2%</td>
+            <td>0.67x</td>
+            <td class="up-text">128.9</td>
+            <td>135.34</td>
+            <td class="down-text">118.59</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:6186" target="_blank" class="ticker-link">6186.HK</a><span class='stock-name'>中国飞鹤</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>3.05</td>
+            <td><span class="score-pill">66.0</span></td>
+            <td>15.6%</td>
+            <td>11.7%</td>
+            <td>0.91x</td>
+            <td class="up-text">3.07</td>
+            <td>3.22</td>
+            <td class="down-text">2.82</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:6990" target="_blank" class="ticker-link">6990.HK</a><span class='stock-name'>科伦博泰生物</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>450.2</td>
+            <td><span class="score-pill">63.0</span></td>
+            <td>20.0%</td>
+            <td>13.2%</td>
+            <td>0.84x</td>
+            <td class="up-text">469.0</td>
+            <td>492.45</td>
+            <td class="down-text">431.48</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:6699" target="_blank" class="ticker-link">6699.HK</a><span class='stock-name'>时代天使</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>75.7</td>
+            <td><span class="score-pill">61.2</span></td>
+            <td>21.1%</td>
+            <td>6.8%</td>
+            <td>0.66x</td>
+            <td class="up-text">81.95</td>
+            <td>86.05</td>
+            <td class="down-text">75.39</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:6127" target="_blank" class="ticker-link">6127.HK</a><span class='stock-name'>昭衍新药</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>21.38</td>
+            <td><span class="score-pill">59.5</span></td>
+            <td>34.4%</td>
+            <td>20.3%</td>
+            <td>0.46x</td>
+            <td class="up-text">25.1</td>
+            <td>26.36</td>
+            <td class="down-text">23.09</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:6690" target="_blank" class="ticker-link">6690.HK</a><span class='stock-name'>海尔智家</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>21.78</td>
+            <td><span class="score-pill">58.0</span></td>
+            <td>19.1%</td>
+            <td>6.2%</td>
+            <td>1.7x</td>
+            <td class="up-text">22.64</td>
+            <td>23.77</td>
+            <td class="down-text">20.83</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:9858" target="_blank" class="ticker-link">9858.HK</a><span class='stock-name'>优然牧业</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>3.95</td>
+            <td><span class="score-pill">54.6</span></td>
+            <td>25.3%</td>
+            <td>10.6%</td>
+            <td>0.84x</td>
+            <td class="up-text">4.29</td>
+            <td>4.5</td>
+            <td class="down-text">3.95</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:6693" target="_blank" class="ticker-link">6693.HK</a><span class='stock-name'>赤峰黄金</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>34.06</td>
+            <td><span class="score-pill">53.7</span></td>
+            <td>31.0%</td>
+            <td>21.7%</td>
+            <td>1.16x</td>
+            <td class="up-text">34.22</td>
+            <td>35.93</td>
+            <td class="down-text">31.48</td>
+        </tr>
+        
+
+        <tr>
+            <td><a href="https://www.tradingview.com/chart/?symbol=HKEX:9911" target="_blank" class="ticker-link">9911.HK</a><span class='stock-name'>赤子城科技</span></td>
+            <td><span class='tag-wait'>觀察中</span></td>
+            <td>8.2</td>
+            <td><span class="score-pill">47.4</span></td>
+            <td>41.8%</td>
+            <td>14.5%</td>
+            <td>0.72x</td>
+            <td class="up-text">9.7</td>
+            <td>10.18</td>
+            <td class="down-text">8.92</td>
+        </tr>
+        
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+const chartDates = ["2026-12-08"];
+const ma50Data = [27.5];
+const ma200Data = [12.5];
+
+const thresholdLinesPlugin = {
+  id: 'thresholdLines',
+  afterDatasetsDraw(chart) {
+    const { ctx, chartArea: { left, right }, scales: { y } } = chart;
+    const levels = [
+      { value: 50, color: 'rgba(74, 222, 128, 0.45)', label: '50% 綠燈線' },
+      { value: 30, color: 'rgba(248, 113, 113, 0.45)', label: '30% 紅燈線' }
+    ];
+    ctx.save();
+    levels.forEach(lvl => {
+      const yPos = y.getPixelForValue(lvl.value);
+      ctx.beginPath();
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = lvl.color;
+      ctx.moveTo(left, yPos);
+      ctx.lineTo(right, yPos);
+      ctx.stroke();
+      ctx.fillStyle = lvl.color;
+      ctx.font = '11px sans-serif';
+      ctx.fillText(lvl.label, left + 6, yPos - 5);
+    });
+    ctx.restore();
+  }
+};
+
+const pointRadius = chartDates.length <= 3 ? 4 : 1.5;
+
+new Chart(document.getElementById('breadthChart'), {
+  type: 'line',
+  data: {
+    labels: chartDates,
+    datasets: [
+      {
+        label: '站上 50MA 比例 (%)',
+        data: ma50Data,
+        borderColor: '#4ade80',
+        backgroundColor: 'rgba(74, 222, 128, 0.12)',
+        borderWidth: 2.2,
+        pointRadius: pointRadius,
+        pointHoverRadius: 5,
+        fill: true,
+        tension: 0.25
+      },
+      {
+        label: '站上 200MA 比例 (%)',
+        data: ma200Data,
+        borderColor: '#38bdf8',
+        backgroundColor: 'transparent',
+        borderWidth: 2,
+        pointRadius: pointRadius,
+        pointHoverRadius: 5,
+        fill: false,
+        tension: 0.25
+      }
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: { mode: 'index', intersect: false },
+    plugins: {
+      legend: { labels: { color: '#f8fafc', usePointStyle: true, boxWidth: 8 } },
+      tooltip: {
+        backgroundColor: '#0f172a', borderColor: '#334155', borderWidth: 1,
+        callbacks: { label: ctx => `${ctx.dataset.label}: ${ctx.parsed.y}%` }
+      }
+    },
+    scales: {
+      x: { ticks: { color: '#94a3b8', maxTicksLimit: 10 }, grid: { color: 'rgba(51, 65, 85, 0.35)' } },
+      y: {
+        min: 0, max: 100,
+        ticks: { color: '#94a3b8', callback: val => val + '%' },
+        grid: { color: 'rgba(51, 65, 85, 0.35)' }
+      }
+    }
+  },
+  plugins: [thresholdLinesPlugin]
+});
+
+function copyTV() {
+  const text = "";
+  if (!text) { alert("今日暫無波幅收窄觀察清單代號可複製"); return; }
+  navigator.clipboard.writeText(text).then(() => {
+    alert("已複製 TradingView 格式代號：\n" + text);
+  });
+}
+</script>
+</body>
+</html>
