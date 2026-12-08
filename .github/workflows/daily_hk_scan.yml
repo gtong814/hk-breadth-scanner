@@ -8,6 +8,12 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
 
 jobs:
   build-and-deploy:
@@ -35,18 +41,30 @@ jobs:
         run: |
           python main.py
 
-      - name: 5. 自動提交並推送至 GitHub Pages
+      - name: 5. 提交最新數據與網頁至倉庫
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add index.html hk_ggt_universe.csv hk_market_breadth_history.csv hk_breakout_watchlist.csv tv_hk_watchlist.txt
+          git add index.html hk_ggt_universe.csv hk_market_breadth_history.csv hk_all_scores.csv hk_breakout_watchlist.csv tv_hk_watchlist.txt
 
           if git diff --staged --quiet; then
-            echo "今日無新交易數據變更（可能為港股假期），跳過提交。"
+            echo "今日無新交易數據變更，跳過推送。"
           else
             TODAY=$(date +'%Y-%m-%d %H:%M')
-            git commit -m "chore: update HK breadth & watchlist (${TODAY} HKT)"
+            git commit -m "chore: update HK breadth, all scores & watchlist (${TODAY} HKT)"
             git pull --rebase origin main
             git push origin main
           fi
+
+      - name: 6. 設定 GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: 7. 上傳網頁檔案
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '.'
+
+      - name: 8. 直接部署至 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
