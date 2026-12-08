@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import json
 import html
 from datetime import datetime
@@ -22,7 +23,7 @@ HTML_OUTPUT_FILE = "index.html"
 
 
 # ==========================================
-# 1. 自動抓取最新港股通成分股名單
+# 1. 自動抓取最新完整港股通成分股名單（含自動翻頁）
 # ==========================================
 def format_yf_hk_ticker(raw_code) -> str:
     digits = re.sub(r"\D", "", str(raw_code))
@@ -48,12 +49,14 @@ def _fetch_via_akshare() -> pd.DataFrame:
 
 
 def _fetch_via_eastmoney_api() -> pd.DataFrame:
+    """自動分頁抓取滬港通 (MK0144) 與深港通 (MK0146) 全部成分股"""
     url = "https://push2.eastmoney.com/api/qt/clist/get"
     headers = {"User-Agent": "Mozilla/5.0"}
     all_rows = []
     page = 1
+    max_pages = 20
 
-    while True:
+    while page <= max_pages:
         params = {
             "pn": page, "pz": 100, "po": 1, "np": 1,
             "fltt": 2, "invt": 2, "fid": "f12",
@@ -65,14 +68,17 @@ def _fetch_via_eastmoney_api() -> pd.DataFrame:
         items = resp.json().get("data", {}).get("diff", [])
         if not items:
             break
+
         for item in items:
             all_rows.append({
                 "raw_code": str(item.get("f12", "")),
                 "name": str(item.get("f14", ""))
             })
+
         if len(items) < 100:
             break
         page += 1
+        time.sleep(0.25)
 
     if not all_rows:
         raise ValueError("公開接口回傳空清單")
@@ -103,7 +109,7 @@ def get_hk_ggt_universe(cache_file=UNIVERSE_CACHE_FILE, exclude_rmb_counter=True
         try:
             raw_df = fetcher()
             if raw_df is not None and not raw_df.empty:
-                print(f"✅ 成功透過 {fetcher_name} 取得港股通名單（{len(raw_df)} 筆）")
+                print(f"✅ 成功透過 {fetcher_name} 取得港股通原始名單（{len(raw_df)} 筆）")
                 break
         except Exception as e:
             print(f"⚠️ {fetcher_name} 抓取失敗：{e}")
@@ -128,7 +134,10 @@ def get_hk_ggt_universe(cache_file=UNIVERSE_CACHE_FILE, exclude_rmb_counter=True
                 seen.add(yf_ticker)
                 name_val = str(row.get("name", "")).strip() or name_lookup.get(yf_ticker, "")
                 records.append({"Ticker": yf_ticker, "Name": name_val})
-    elif os.path.exists(cache_file):
+
+    # 若線上抓取因網絡波動導致數量異常偏少，且本地已有完整快取，則併入舊快取保底
+    if len(records) < 300 and len(name_lookup) >= 300:
+        print("ℹ️ 線上回傳數量偏少，合併本地完整快取名單保底")
         for ticker, name in name_lookup.items():
             if ticker not in seen:
                 seen.add(ticker)
@@ -152,7 +161,7 @@ def get_hk_ggt_universe(cache_file=UNIVERSE_CACHE_FILE, exclude_rmb_counter=True
 
 
 # ==========================================
-# 2. 市場寬度紅綠燈判定與全市場掃描
+# 2. 市場寬度紅綠燈判定與全市場分批掃描
 # ==========================================
 def evaluate_traffic_light(pct_50, pct_200, delta_50_5d):
     if pct_50 >= 50.0 and pct_200 >= 50.0:
@@ -172,10 +181,8 @@ def evaluate_traffic_light(pct_50, pct_200, delta_50_5d):
     return light, action, trend_note
 
 
-def run_daily_scan(tickers, name_map, period="1y"):
-    print(f"正在批次下載 {len(tickers)} 隻港股日線數據...")
-    raw_data = yf.download(tickers, period=period, group_by="ticker", auto_adjust=True, threads=True)
-    is_multi = isinstance(raw_data.columns, pd.MultiIndex)
+def run_daily_scan(tickers, name_map, period="1y", chunk_size=150):
+    print(f"正在分批下載 {len(tickers)} 隻港股日線數據...")
 
     breadth_stats = {
         "valid_stocks": 0,
@@ -191,127 +198,138 @@ def run_daily_scan(tickers, name_map, period="1y"):
     records = []
     latest_trade_date = None
 
-    for ticker in tickers:
-        try:
-            if is_multi:
-                if ticker not in raw_data.columns.get_level_values(0):
-                    continue
-                df = raw_data[ticker].dropna()
-            else:
-                df = raw_data.dropna()
-
-            if len(df) < 205:
-                continue
-
-            if latest_trade_date is None:
-                latest_trade_date = df.index[-1].strftime("%Y-%m-%d")
-
-            close = df["Close"]
-            high = df["High"]
-            low = df["Low"]
-            vol = df["Volume"]
-
-            ma50 = close.rolling(50).mean()
-            ma150 = close.rolling(150).mean()
-            ma200 = close.rolling(200).mean()
-
-            c_now = float(close.iloc[-1])
-            c_prev = float(close.iloc[-2])
-            m50, m150, m200 = float(ma50.iloc[-1]), float(ma150.iloc[-1]), float(ma200.iloc[-1])
-
-            # 統計全市場寬度
-            breadth_stats["valid_stocks"] += 1
-            if c_now > m50:
-                breadth_stats["above_50ma"] += 1
-            if float(close.iloc[-6]) > float(ma50.iloc[-6]):
-                breadth_stats["above_50ma_5d_ago"] += 1
-            if c_now > m200:
-                breadth_stats["above_200ma"] += 1
-
-            if c_now > c_prev:
-                breadth_stats["advancers"] += 1
-            elif c_now < c_prev:
-                breadth_stats["decliners"] += 1
-
-            high_52w = float(high.rolling(250, min_periods=200).max().iloc[-1])
-            low_52w = float(low.rolling(250, min_periods=200).min().iloc[-1])
-            if float(high.iloc[-1]) >= high_52w:
-                breadth_stats["new_high_52w"] += 1
-            if float(low.iloc[-1]) <= low_52w:
-                breadth_stats["new_low_52w"] += 1
-
-            # 流動性過濾
-            avg_turnover_20 = float((close * vol).rolling(20).mean().iloc[-1])
-            if avg_turnover_20 < MIN_AVG_TURNOVER:
-                continue
-
-            m200_prev = float(ma200.iloc[-20])
-
-            # A. 趨勢結構分數 (滿分 30)
-            trend_score = 0
-            if c_now > m50: trend_score += 8
-            if m50 > m150: trend_score += 8
-            if m150 > m200: trend_score += 7
-            if m200 > m200_prev: trend_score += 7
-
-            # B. 加權動能回報 (後續做跨股百分位排名，滿分 40)
-            ret_3m = (c_now / float(close.iloc[-63]) - 1) if len(close) >= 63 else 0.0
-            ret_6m = (c_now / float(close.iloc[-126]) - 1) if len(close) >= 126 else 0.0
-            ret_12m = (c_now / float(close.iloc[0]) - 1)
-            weighted_rs_raw = 0.4 * ret_3m + 0.3 * ret_6m + 0.3 * ret_12m
-
-            # C. 資金吸籌與前高距離 (滿分 30)
-            diff = close.diff()
-            up_vol = float(vol.where(diff > 0, 0).rolling(20).sum().iloc[-1])
-            down_vol = float(vol.where(diff < 0, 0).rolling(20).sum().iloc[-1])
-            ud_ratio = up_vol / down_vol if down_vol > 0 else 2.0
-            ud_score = min(15.0, (ud_ratio / 1.5) * 15.0)
-
-            dist_from_high = (high_52w - c_now) / high_52w if high_52w > 0 else 1.0
-            high_score = max(0.0, (1.0 - dist_from_high / 0.25) * 15.0)
-
-            # D. 波幅收窄與縮量識別
-            range_10d = float(high.rolling(10).max().iloc[-1] - low.rolling(10).min().iloc[-1]) / c_now
-            range_40d = float(high.rolling(40).max().iloc[-1] - low.rolling(40).min().iloc[-1]) / c_now
-            contraction_ratio = range_10d / range_40d if range_40d > 0 else 1.0
-
-            tr = pd.concat([
-                high - low,
-                (high - close.shift()).abs(),
-                (low - close.shift()).abs()
-            ], axis=1).max(axis=1)
-            atr_tight = float(tr.rolling(10).mean().iloc[-1]) < float(tr.rolling(50).mean().iloc[-1])
-
-            vol_50 = float(vol.rolling(50).mean().iloc[-1])
-            vol_ratio = float(vol.rolling(5).mean().iloc[-1]) / vol_50 if vol_50 > 0 else 1.0
-
-            is_tight_setup = (
-                dist_from_high <= 0.15 and
-                range_10d <= 0.12 and
-                contraction_ratio <= 0.65 and
-                atr_tight and
-                vol_ratio <= 0.85
-            )
-
-            pivot_price = float(high.rolling(20).max().iloc[-1])
-
-            records.append({
-                "Ticker": ticker,
-                "Name": name_map.get(ticker, ""),
-                "Close": round(c_now, 2),
-                "Trend_Score": trend_score,
-                "RS_Raw": weighted_rs_raw,
-                "Vol_High_Score": round(ud_score + high_score, 1),
-                "Dist_52W_High_%": round(dist_from_high * 100, 1),
-                "Range_10D_%": round(range_10d * 100, 1),
-                "Vol_DryUp_Ratio": round(vol_ratio, 2),
-                "Tight_Setup": is_tight_setup,
-                "Pivot_Price": round(pivot_price, 2),
-                "Max_Buy_5%": round(pivot_price * 1.05, 2),
-                "Stop_Loss_8%": round(pivot_price * 0.92, 2),
-            })
-        except Exception:
+    for i in range(0, len(tickers), chunk_size):
+        chunk = tickers[i:i + chunk_size]
+        print(f"  下載進度：{i + 1} ~ {min(i + chunk_size, len(tickers))} / {len(tickers)}")
+        raw_data = yf.download(chunk, period=period, group_by="ticker", auto_adjust=True, threads=True)
+        if raw_data is None or raw_data.empty:
             continue
+
+        is_multi = isinstance(raw_data.columns, pd.MultiIndex)
+
+        for ticker in chunk:
+            try:
+                if is_multi:
+                    if ticker not in raw_data.columns.get_level_values(0):
+                        continue
+                    df = raw_data[ticker].dropna()
+                else:
+                    df = raw_data.dropna()
+
+                if len(df) < 205:
+                    continue
+
+                if latest_trade_date is None:
+                    latest_trade_date = df.index[-1].strftime("%Y-%m-%d")
+
+                close = df["Close"]
+                high = df["High"]
+                low = df["Low"]
+                vol = df["Volume"]
+
+                ma50 = close.rolling(50).mean()
+                ma150 = close.rolling(150).mean()
+                ma200 = close.rolling(200).mean()
+
+                c_now = float(close.iloc[-1])
+                c_prev = float(close.iloc[-2])
+                m50, m150, m200 = float(ma50.iloc[-1]), float(ma150.iloc[-1]), float(ma200.iloc[-1])
+
+                # 統計全市場寬度
+                breadth_stats["valid_stocks"] += 1
+                if c_now > m50:
+                    breadth_stats["above_50ma"] += 1
+                if float(close.iloc[-6]) > float(ma50.iloc[-6]):
+                    breadth_stats["above_50ma_5d_ago"] += 1
+                if c_now > m200:
+                    breadth_stats["above_200ma"] += 1
+
+                if c_now > c_prev:
+                    breadth_stats["advancers"] += 1
+                elif c_now < c_prev:
+                    breadth_stats["decliners"] += 1
+
+                high_52w = float(high.rolling(250, min_periods=200).max().iloc[-1])
+                low_52w = float(low.rolling(250, min_periods=200).min().iloc[-1])
+                if float(high.iloc[-1]) >= high_52w:
+                    breadth_stats["new_high_52w"] += 1
+                if float(low.iloc[-1]) <= low_52w:
+                    breadth_stats["new_low_52w"] += 1
+
+                # 流動性過濾
+                avg_turnover_20 = float((close * vol).rolling(20).mean().iloc[-1])
+                if avg_turnover_20 < MIN_AVG_TURNOVER:
+                    continue
+
+                m200_prev = float(ma200.iloc[-20])
+
+                # A. 趨勢結構分數 (滿分 30)
+                trend_score = 0
+                if c_now > m50: trend_score += 8
+                if m50 > m150: trend_score += 8
+                if m150 > m200: trend_score += 7
+                if m200 > m200_prev: trend_score += 7
+
+                # B. 加權動能回報 (後續做跨股百分位排名，滿分 40)
+                ret_3m = (c_now / float(close.iloc[-63]) - 1) if len(close) >= 63 else 0.0
+                ret_6m = (c_now / float(close.iloc[-126]) - 1) if len(close) >= 126 else 0.0
+                ret_12m = (c_now / float(close.iloc[0]) - 1)
+                weighted_rs_raw = 0.4 * ret_3m + 0.3 * ret_6m + 0.3 * ret_12m
+
+                # C. 資金吸籌與前高距離 (滿分 30)
+                diff = close.diff()
+                up_vol = float(vol.where(diff > 0, 0).rolling(20).sum().iloc[-1])
+                down_vol = float(vol.where(diff < 0, 0).rolling(20).sum().iloc[-1])
+                ud_ratio = up_vol / down_vol if down_vol > 0 else 2.0
+                ud_score = min(15.0, (ud_ratio / 1.5) * 15.0)
+
+                dist_from_high = (high_52w - c_now) / high_52w if high_52w > 0 else 1.0
+                high_score = max(0.0, (1.0 - dist_from_high / 0.25) * 15.0)
+
+                # D. 波幅收窄與縮量識別
+                range_10d = float(high.rolling(10).max().iloc[-1] - low.rolling(10).min().iloc[-1]) / c_now
+                range_40d = float(high.rolling(40).max().iloc[-1] - low.rolling(40).min().iloc[-1]) / c_now
+                contraction_ratio = range_10d / range_40d if range_40d > 0 else 1.0
+
+                tr = pd.concat([
+                    high - low,
+                    (high - close.shift()).abs(),
+                    (low - close.shift()).abs()
+                ], axis=1).max(axis=1)
+                atr_tight = float(tr.rolling(10).mean().iloc[-1]) < float(tr.rolling(50).mean().iloc[-1])
+
+                vol_50 = float(vol.rolling(50).mean().iloc[-1])
+                vol_ratio = float(vol.rolling(5).mean().iloc[-1]) / vol_50 if vol_50 > 0 else 1.0
+
+                is_tight_setup = (
+                    dist_from_high <= 0.15 and
+                    range_10d <= 0.12 and
+                    contraction_ratio <= 0.65 and
+                    atr_tight and
+                    vol_ratio <= 0.85
+                )
+
+                pivot_price = float(high.rolling(20).max().iloc[-1])
+
+                records.append({
+                    "Ticker": ticker,
+                    "Name": name_map.get(ticker, ""),
+                    "Close": round(c_now, 2),
+                    "Trend_Score": trend_score,
+                    "RS_Raw": weighted_rs_raw,
+                    "Vol_High_Score": round(ud_score + high_score, 1),
+                    "Dist_52W_High_%": round(dist_from_high * 100, 1),
+                    "Range_10D_%": round(range_10d * 100, 1),
+                    "Vol_DryUp_Ratio": round(vol_ratio, 2),
+                    "Tight_Setup": is_tight_setup,
+                    "Pivot_Price": round(pivot_price, 2),
+                    "Max_Buy_5%": round(pivot_price * 1.05, 2),
+                    "Stop_Loss_8%": round(pivot_price * 0.92, 2),
+                })
+            except Exception:
+                continue
+
+        time.sleep(0.5)
 
     n = breadth_stats["valid_stocks"]
     if n > 0:
